@@ -6,6 +6,7 @@ import `in`.nishantapps.vesper.data.account.*
 import `in`.nishantapps.vesper.data.artwork.*
 import `in`.nishantapps.vesper.data.catalog.*
 import `in`.nishantapps.vesper.data.home.*
+import `in`.nishantapps.vesper.data.lossless.*
 import `in`.nishantapps.vesper.data.downloads.*
 import `in`.nishantapps.vesper.data.playlists.*
 import `in`.nishantapps.vesper.playback.*
@@ -420,6 +421,8 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     var remoteSearchLoading by mutableStateOf(false); private set
     var remoteSearchError by mutableStateOf<String?>(null); private set
     var searchContinuation by mutableStateOf<String?>(null); private set
+    /** Lossless copies that exist in our catalog, keyed by record or track id. Never rendered as rows. */
+    internal var losslessMatches by mutableStateOf(emptyMap<String,LosslessTag>()); private set
     private data class SearchKey(val query: String, val kind: YouTubeKind?, val filter: String? = null)
     private val suggestionCache = CatalogCache<String, YouTubeSuggestions>(viewModelScope, 32, 3 * 60_000L)
     var searchSuggestions by mutableStateOf(YouTubeSuggestions(emptyList(), emptyList())); private set
@@ -434,6 +437,9 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
     private var exploreGeneration = 0
     private val homeCache = CatalogCache<Unit, YouTubePage>(viewModelScope, 1, 5 * 60_000L)
     private val searchCache = CatalogCache<SearchKey, YouTubePage>(viewModelScope, 40, 3 * 60_000L)
+    private val losslessCache = CatalogCache<Pair<String,YouTubeKind?>, List<LosslessCatalog.Candidate>>(viewModelScope, 24, 5 * 60_000L)
+    private var losslessGeneration = 0
+    private var losslessJob: Job? = null
     private val detailCache = CatalogCache<DetailKey, Record>(viewModelScope, 60, 15 * 60_000L)
     private val paletteCache = android.util.LruCache<String, List<Color>>(100)
     private var prefetchJob: Job? = null
@@ -477,6 +483,9 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         exploreNeedsRefresh = false
         homeSnapshots.clear()
         searchGeneration++
+        ++losslessGeneration
+        losslessJob?.cancel()
+        losslessMatches = emptyMap()
         recentSearches=emptyList()
         prefetchJob?.cancel()
         detailJob?.cancel()
@@ -1232,23 +1241,58 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
         catch (_: Exception) { /* Suggestions are optional; normal search remains usable. */ }
     }
 
+    /** Metadata match only; this never asserts that the track is lossless. */
+    internal fun losslessTagFor(record:Record):LosslessTag? =
+        losslessMatches[record.id] ?: record.tracks.firstOrNull()?.let { losslessMatches[it.id] }
+
+    private fun requestLossless(query:String,records:List<Record>,kind:YouTubeKind?) {
+        val generation = ++losslessGeneration
+        losslessJob?.cancel()
+        if (query.isBlank() || records.isEmpty() || kind == YouTubeKind.PLAYLIST) {
+            losslessMatches = emptyMap()
+            return
+        }
+        losslessJob = viewModelScope.launch {
+            val tags = try {
+                val candidates = losslessCache.get(query to kind) { LosslessCatalog.search(query,kind) }
+                LosslessCatalog.annotate(records,candidates)
+            } catch (cancel:kotlinx.coroutines.CancellationException) { throw cancel }
+            catch (e:Exception) {
+                if (`in`.nishantapps.vesper.BuildConfig.DEBUG) android.util.Log.w("VesperMonochrome","catalog_search_failed " + e.javaClass.simpleName)
+                emptyMap<String,LosslessTag>()
+            }
+            if (generation == losslessGeneration) {
+                losslessMatches = tags
+                if (`in`.nishantapps.vesper.BuildConfig.DEBUG) android.util.Log.d("VesperMonochrome","catalog_matched_rows=" + tags.size + " song_matches=" + tags.values.filter { it.kind == YouTubeKind.SONG }.map { it.catalogId }.distinct().size)
+                MonochromeMatchLog.remember(tags)
+            }
+        }
+    }
+
     suspend fun loadRemoteSearch(
         query: String, kind: YouTubeKind?, force: Boolean = false, filter: YouTubeSearchFilter? = null
     ) {
         val generation = ++searchGeneration
+        ++losslessGeneration
+        losslessJob?.cancel()
+        losslessMatches = emptyMap()
         val key = SearchKey(query.trim(), kind, filter?.value)
         searchQuery = key.query; searchKind = kind; activeSearchFilter = filter
         displayedSearchQuery = key.query; displayedSearchKind = kind
         displayedSearchFilter = filter?.value
         remoteSearchError = null
         if (!includesYouTube) {
-            remoteSearch = emptyList(); searchContinuation = null; remoteSearchLoading = false; return
+            remoteSearch = emptyList(); searchContinuation = null; remoteSearchLoading = false
+            losslessMatches = emptyMap(); return
         }
         val cached = searchCache.peek(key)
         remoteSearch = cached?.value?.records.orEmpty()
         searchContinuation = cached?.value?.continuation
         remoteSearchLoading = cached?.fresh != true || force
-        if (cached?.fresh == true && !force) return
+        if (cached?.fresh == true && !force) {
+            requestLossless(key.query,remoteSearch,kind)
+            return
+        }
         try {
             // Debounce only network misses; cached searches appear without delay.
             if (cached == null && key.query.isNotBlank()) delay(300)
@@ -1259,6 +1303,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
             }
             if (generation == searchGeneration) {
                 remoteSearch = page.records; searchContinuation = page.continuation; rememberRemote(page.records)
+                requestLossless(key.query,page.records,kind)
             }
         } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
         catch (error: Exception) {
@@ -1283,6 +1328,7 @@ class RoomModel(private val app: Application) : AndroidViewModel(app) {
                     searchContinuation = page.continuation?.takeUnless { it == token }
                     searchCache.put(SearchKey(query, kind, activeSearchFilter?.value), YouTubePage(remoteSearch, searchContinuation))
                     rememberRemote(page.records)
+                    requestLossless(query,remoteSearch,kind)
                 }
             } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
             catch (error: Exception) {

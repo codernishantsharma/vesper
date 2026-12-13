@@ -3,6 +3,7 @@ package `in`.nishantapps.vesper
 import `in`.nishantapps.vesper.core.diagnostics.*
 import `in`.nishantapps.vesper.core.model.*
 import `in`.nishantapps.vesper.core.state.*
+import `in`.nishantapps.vesper.data.session.SessionChallengeLayer
 import `in`.nishantapps.vesper.data.home.*
 import `in`.nishantapps.vesper.data.updates.*
 import `in`.nishantapps.vesper.playback.*
@@ -111,13 +112,17 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(widgetOpen,room.currentRecord) {
                 if(widgetOpen){room.showPlayer();widgetOpen=false}
             }
-            RecordRoom(room,updates)
+            Box(Modifier.fillMaxSize()) {
+                RecordRoom(room,updates)
+                SessionChallengeLayer()
+            }
         }
     }
 
     override fun onStart() {
         super.onStart()
         room.setUiVisible(true)
+        `in`.nishantapps.vesper.data.session.VesperSession.warm()
     }
     override fun onStop() {
         room.setUiVisible(false)

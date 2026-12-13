@@ -8,6 +8,7 @@ class VesperApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         ErrorReporter.install(this)
+        `in`.nishantapps.vesper.data.session.VesperSession.install(this)
         `in`.nishantapps.vesper.widget.WidgetUpdates.initialize(this)
         `in`.nishantapps.vesper.data.downloads.QualityCatalog.init(this)
         // Reclaim files left by the retired experimental lyrics engine.

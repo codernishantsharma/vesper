@@ -3,6 +3,7 @@ package `in`.nishantapps.vesper.ui.search
 import `in`.nishantapps.vesper.core.model.*
 import `in`.nishantapps.vesper.core.state.*
 import `in`.nishantapps.vesper.data.catalog.*
+import `in`.nishantapps.vesper.data.lossless.prioritizeCatalogMatches
 import `in`.nishantapps.vesper.ui.components.*
 import `in`.nishantapps.vesper.ui.home.*
 
@@ -101,7 +102,8 @@ internal fun SearchScreen(m:RoomModel,scroll:LazyListState,bottomClearance:Dp,to
     }
     val matches=m.displayedSearchQuery==query.trim() &&
         m.displayedSearchKind==kind && m.displayedSearchFilter==filter?.value
-    val results=if(matches)m.remoteSearch.distinctBy { it.id } else emptyList()
+    val results=if(matches)prioritizeCatalogMatches(m.remoteSearch.distinctBy { it.id },m.losslessMatches) else emptyList()
+    val hasMatchedSongs=results.any { it.remoteKind==YouTubeKind.SONG && m.losslessTagFor(it)!=null }
     val local=remember(m.localRecords,query,tab) {
         if(tab==5 || tab==3)localSearchMatches(m.localRecords,query) else emptyList()
     }
@@ -220,7 +222,13 @@ internal fun SearchScreen(m:RoomModel,scroll:LazyListState,bottomClearance:Dp,to
                     }
                 }
             }
-            item("results-heading"){SearchHeading(if(blank)"Explore music" else "Results")}
+            item("results-heading"){
+                Column(verticalArrangement=Arrangement.spacedBy(3.dp)) {
+                    SearchHeading(if(blank)"Explore music" else "Results")
+                    if(!blank && hasMatchedSongs) Text("FLAC badge indicates catalogue match, format unverified",
+                        color=Muted,fontSize=11.sp)
+                }
+            }
             if(loading && results.isEmpty()) {
                 items(6,key={"loading:"+it}) { SearchSkeletonRow() }
             } else if(error!=null && results.isEmpty()) {
@@ -241,7 +249,11 @@ internal fun SearchScreen(m:RoomModel,scroll:LazyListState,bottomClearance:Dp,to
                     }
                 }
             } else {
-                items(results,key={"result:"+it.id}){record->SearchResultRow(record,video=tab==4 && !blank,m=m){open(record)}}
+                items(results,key={"result:"+it.id}){record->
+                    Box(Modifier.animateItem()) {
+                        SearchResultRow(record,video=tab==4 && !blank,m=m){open(record)}
+                    }
+                }
             }
             if(results.isNotEmpty() && (loading || m.searchContinuation!=null || error!=null)) {
                 item("more-results") {
@@ -294,7 +306,10 @@ internal fun SearchResultRow(record:Record,video:Boolean=false,m:RoomModel?=null
             Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                 Text(subtitle,color=Muted,fontSize=12.sp,maxLines=1,minLines=1,overflow=TextOverflow.Ellipsis,
                     modifier=Modifier.weight(1f,fill=false))
-                if(song && m!=null) record.tracks.firstOrNull()?.let { track -> QualityBadges(m,track) }
+                m?.losslessTagFor(record)?.let { tag -> LosslessBadge(tag) }
+                if(song && m!=null) {
+                    record.tracks.firstOrNull()?.let { track -> QualityBadges(m,track) }
+                }
             }
         }
         if(song && m!=null) IconButton(onClick={m.openSongMenu(record)},modifier=Modifier.size(40.dp)) { Icon(RecordIcons.More,"Song options",tint=Muted) }
