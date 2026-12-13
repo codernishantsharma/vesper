@@ -49,7 +49,12 @@ class SessionDebugActivity : ComponentActivity() {
             finish()
             return
         }
-        setContent { MaterialTheme { SessionDebugScreen() } }
+        setContent { MaterialTheme {
+            androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
+                SessionDebugScreen()
+                SessionChallengeLayer()
+            }
+        } }
     }
 }
 
@@ -121,7 +126,6 @@ private fun SessionDebugScreen() {
         ) { Text("Exchange") }
 
         Spacer(Modifier.height(8.dp))
-        Text("Challenge", style = MaterialTheme.typography.labelMedium)
-        SessionChallengeHost(Modifier.fillMaxWidth().height(300.dp))
+        OutlinedButton(onClick={ VesperSession.startPreview() }) { Text("Preview verification UI (offline)") }
     }
 }

@@ -24,7 +24,7 @@ import androidx.webkit.WebViewFeature
 fun SessionChallengeHost(modifier: Modifier = Modifier) {
     val stage by VesperSession.stage.collectAsState()
     if (stage != VesperSession.Stage.Running && stage != VesperSession.Stage.Interactive) return
-    fun trusted(uri: Uri) = uri.scheme == "https" && uri.host == "monochrome.st" &&
+    fun trusted(uri: Uri) = uri.scheme == "https" && uri.host == Uri.parse(VesperSession.ORIGIN).host &&
         uri.port in listOf(-1,443) && uri.userInfo == null
     Box(modifier) {
         AndroidView(
@@ -62,11 +62,14 @@ fun SessionChallengeHost(modifier: Modifier = Modifier) {
                         VesperSession.onChallengeError("webview_bridge_unsupported")
                     } else {
                         VesperSession.log("webview_bridge_ready")
-                        WebViewCompat.addWebMessageListener(this, "VesperNative", setOf(VesperSession.ORIGIN)) { _, message, origin, isMainFrame, _ ->
-                            if (isMainFrame && trusted(origin)) {
-                                VesperSession.log("webview_callback received=true")
-                                message.data?.let(VesperSession::onBridgeMessage)
-                            } else VesperSession.log("webview_callback_ignored untrusted_or_subframe=true")
+                        // Both names use the same protocol on Vesper's own trusted page.
+                        for (bridge in listOf("MonoNative", "VesperNative")) {
+                            WebViewCompat.addWebMessageListener(this, bridge, setOf(VesperSession.ORIGIN)) { _, message, origin, isMainFrame, _ ->
+                                if (isMainFrame && trusted(origin)) {
+                                    VesperSession.log("webview_callback received=true bridge=$bridge")
+                                    message.data?.let(VesperSession::onBridgeMessage)
+                                } else VesperSession.log("webview_callback_ignored untrusted_or_subframe=true")
+                            }
                         }
                         VesperSession.log("webview_load method=GET destination=" + VesperSession.CHALLENGE_URL)
                         loadUrl(VesperSession.CHALLENGE_URL)

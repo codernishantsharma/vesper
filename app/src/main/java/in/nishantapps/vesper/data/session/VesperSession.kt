@@ -68,6 +68,28 @@ internal object VesperSession {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var warmJob: Job? = null
+    private val _preview = MutableStateFlow(false)
+    val preview: StateFlow<Boolean> = _preview.asStateFlow()
+
+    fun startPreview() {
+        if (!BuildConfig.DEBUG) return
+        cancelChallenge()
+        _preview.value = true
+        _stage.value = Stage.Interactive
+        log("preview_started network=false")
+    }
+
+    fun completePreview() {
+        if (!_preview.value || !BuildConfig.DEBUG) return
+        _stage.value = Stage.Exchanging
+        log("preview_verification_complete network=false")
+        warmJob = scope.launch {
+            kotlinx.coroutines.delay(650)
+            _stage.value = Stage.Idle
+            _preview.value = false
+            log("preview_complete session_created=false persisted=false")
+        }
+    }
     internal fun log(message: String) { if (BuildConfig.DEBUG) Log.d("VesperSession",message) }
     private var store: SessionStore? = null
 
@@ -103,6 +125,7 @@ internal object VesperSession {
 
     /** Called when the foreground activity can actually host the verification page. */
     fun warm(force: Boolean = false) {
+        if (_preview.value) return
         if (isFresh()) {
             log("startup_session=cached")
             return
@@ -205,14 +228,13 @@ internal object VesperSession {
 
     /** Called by the WebView bridge (or by the page itself). */
     fun onBridgeMessage(raw: String) {
-        val kind = raw.substringBefore(':', "")
-        val value = raw.substringAfter(':', "")
-        log("bridge_message type=" + if(kind in setOf("token","state","error")) kind else "unknown")
-        when (kind) {
-            "token" -> onToken(value)
-            "state" -> onChallengeState(value == "interactive")
-            "error" -> onChallengeError()
-            else -> Unit
+        val message = SessionBridgeMessage.parse(raw)
+        log("bridge_message type=" + (message?.kind?.wireName ?: "unknown"))
+        when (message?.kind) {
+            SessionBridgeMessage.Kind.Token -> onToken(message.value)
+            SessionBridgeMessage.Kind.State -> onChallengeState(message.value == "interactive")
+            SessionBridgeMessage.Kind.Error -> onChallengeError()
+            null -> Unit
         }
     }
 
@@ -243,6 +265,7 @@ internal object VesperSession {
     }
 
     fun cancelChallenge() {
+        _preview.value = false
         log("challenge_cancelled")
         warmJob?.cancel()
         pending?.let { if (!it.isCompleted) it.cancel() }

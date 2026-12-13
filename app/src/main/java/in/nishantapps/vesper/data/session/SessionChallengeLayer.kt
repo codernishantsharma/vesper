@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun SessionChallengeLayer(modifier: Modifier = Modifier) {
     val stage by VesperSession.stage.collectAsState()
+    val preview by VesperSession.preview.collectAsState()
     if (stage == VesperSession.Stage.Idle) return
     val verifying = stage == VesperSession.Stage.Running || stage == VesperSession.Stage.Interactive
     val failed = stage == VesperSession.Stage.Failed
@@ -38,7 +39,8 @@ fun SessionChallengeLayer(modifier: Modifier = Modifier) {
                     when {
                         failed -> "Session verification failed"
                         stage == VesperSession.Stage.Exchanging -> "Creating session…"
-                        else -> "Verify your Vesper session"
+                        preview -> "Verification preview"
+                        else -> "Quick check before playback"
                     },
                     modifier=Modifier.weight(1f),
                     style=MaterialTheme.typography.titleSmall,color=Color.White
@@ -50,9 +52,21 @@ fun SessionChallengeLayer(modifier: Modifier = Modifier) {
                 }
             }
             if(verifying) {
-                SessionChallengeHost(Modifier.fillMaxWidth().height(
-                    if(stage == VesperSession.Stage.Interactive) 180.dp else 100.dp))
-                Text("Waiting for the verification page to respond…",
+                Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center) {
+                    if (preview) {
+                        Row(Modifier.widthIn(max=300.dp).fillMaxWidth().height(65.dp)
+                            .clip(RoundedCornerShape(4.dp)).background(Color(0xFFF4F4F4)).padding(horizontal=8.dp),
+                            verticalAlignment=Alignment.CenterVertically) {
+                            Text("Local UI preview",Modifier.weight(1f),color=Color.Black)
+                            TextButton(onClick={ VesperSession.completePreview() }) {
+                                Text("Complete demo",color=Color(0xFF174EA6))
+                            }
+                        }
+                    } else {
+                        SessionChallengeHost(Modifier.widthIn(max=300.dp).fillMaxWidth().height(65.dp))
+                    }
+                }
+                if(preview) Text("Demo only · no verification request or session",
                     style=MaterialTheme.typography.bodySmall,color=Color.White.copy(alpha=.72f))
             }
             if(failed) {
