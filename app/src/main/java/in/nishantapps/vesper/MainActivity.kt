@@ -123,6 +123,9 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         room.setUiVisible(true)
         `in`.nishantapps.vesper.data.session.VesperSession.warm()
+        // Renews a stored Monochrome playback session before it expires; a no-op when no
+        // session exists, so it never prompts anyone who is not using that gate.
+        `in`.nishantapps.vesper.data.monochrome.MonochromeSessions.of(this).renewIfStale()
     }
     override fun onStop() {
         room.setUiVisible(false)
@@ -153,7 +156,17 @@ internal fun RecordRoom(m:RoomModel,updates:UpdateController) {
     MaterialTheme(colorScheme=darkColorScheme(background=Night,surface=Color(0xff251d27),onSurface=Ink,
         primary=accent,onPrimary=Night,primaryContainer=artworkTrackColor(accent),onPrimaryContainer=Ink,
         secondary=accent,tertiary=accent)) {
-        AdaptiveRoom(m) { RecordRoomContent(m,themeRecord,prepared,updates) }
+        Box(Modifier.fillMaxSize()) {
+            AdaptiveRoom(m) { RecordRoomContent(m,themeRecord,prepared,updates) }
+            // Monochrome's playback gate lives here: it renders nothing until a session needs
+            // renewing, then shows the 300×65 Turnstile widget (off-screen while it solves itself).
+            val gateContext=androidx.compose.ui.platform.LocalContext.current
+            val monochromeSession=remember(gateContext) {
+                `in`.nishantapps.vesper.data.monochrome.MonochromeSessions.of(gateContext)
+            }
+            MonochromeChallengeHost(monochromeSession,
+                Modifier.align(Alignment.BottomCenter).padding(bottom=96.dp))
+        }
     }
 }
 
