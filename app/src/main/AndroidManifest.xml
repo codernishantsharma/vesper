@@ -21,6 +21,8 @@
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LEANBACK_LAUNCHER"/></intent-filter>
         </activity>
+        <!-- DEBUG ONLY: acquire/log a playback session token. Finishes itself in release. -->
+        <activity android:name=".data.session.SessionDebugActivity" android:exported="true" android:label="Session token (debug)"/>
         <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.clips" android:exported="false" android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/share_clip_paths"/>
         </provider>

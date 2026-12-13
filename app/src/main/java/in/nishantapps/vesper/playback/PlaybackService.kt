@@ -3,6 +3,10 @@ package `in`.nishantapps.vesper.playback
 import `in`.nishantapps.vesper.*
 import `in`.nishantapps.vesper.core.diagnostics.*
 import `in`.nishantapps.vesper.data.catalog.*
+import `in`.nishantapps.vesper.data.lossless.MonochromeMatchLog
+import `in`.nishantapps.vesper.data.lossless.LosslessCatalog
+import `in`.nishantapps.vesper.data.lossless.LosslessTag
+import kotlinx.coroutines.cancel
 import `in`.nishantapps.vesper.playback.history.*
 import `in`.nishantapps.vesper.playback.audio.*
 import `in`.nishantapps.vesper.playback.insights.PlaybackInsights
@@ -142,6 +146,9 @@ internal class PulseProcessor(private val publish:(PulseFrame)->Unit=::publishPu
 class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
     private var debugHaptics: DebugHapticPlayback? = null
+    private val catalogLogScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main.immediate)
+    private var catalogLogJob: kotlinx.coroutines.Job? = null
+    private var catalogLogItem: Pair<String,Int>? = null
     private var debugHapticJob: kotlinx.coroutines.Job? = null
     private var audioProvider: DirectAudioProvider? = null
     private lateinit var lastPlayback: LastPlaybackStore
@@ -178,6 +185,55 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    private fun logCatalogPlayback(player: androidx.media3.common.Player) {
+        if (!BuildConfig.DEBUG) return
+        val item = player.currentMediaItem
+        MonochromeMatchLog.onPlayback(item?.mediaId,player.currentMediaItemIndex,player.isPlaying)
+        val key = item?.let { it.mediaId to player.currentMediaItemIndex }
+        if (key != catalogLogItem) {
+            catalogLogJob?.cancel()
+            catalogLogJob = null
+            catalogLogItem = null
+        }
+        if (!player.isPlaying || item == null || key == null || key == catalogLogItem) return
+        catalogLogItem = key
+        if (MonochromeMatchLog.hasMatch(item.mediaId)) return
+        if (!item.mediaId.startsWith("yt-track-")) {
+            android.util.Log.d("VesperMonochrome","catalog_lookup_skipped non_remote_track")
+            return
+        }
+        val title = item.mediaMetadata.title?.toString().orEmpty()
+        val artist = item.mediaMetadata.artist?.toString().orEmpty()
+        val metadataSeconds = item.mediaMetadata.extras?.getInt("vesper.seconds") ?: 0
+        val seconds = player.duration.takeIf { it in 1000L..86_400_000L }?.let { ((it + 500L) / 1000L).toInt() }
+            ?: metadataSeconds
+        if (title.isBlank() || artist.isBlank()) {
+            android.util.Log.d("VesperMonochrome","catalog_lookup_skipped missing_metadata")
+            return
+        }
+        android.util.Log.d("VesperMonochrome","catalog_lookup_started on_playback title=" +
+            LosslessCatalog.describe(title) + " artist=" + LosslessCatalog.describe(artist) + " duration=" + seconds)
+        catalogLogJob = catalogLogScope.launch {
+            try {
+                val collected = linkedMapOf<String,LosslessCatalog.Candidate>()
+                for (query in LosslessCatalog.lookupQueries(title,artist)) {
+                    if (MonochromeMatchLog.hasMatch(item.mediaId)) return@launch
+                    val candidates = LosslessCatalog.search(query,YouTubeKind.SONG)
+                    candidates.forEach { collected[it.id] = it }
+                    val match = LosslessCatalog.bestMatch(YouTubeKind.SONG,title,artist,seconds,collected.values.toList())
+                    if (match != null) {
+                        MonochromeMatchLog.remember(mapOf(item.mediaId to LosslessTag(match.id,YouTubeKind.SONG)))
+                        return@launch
+                    }
+                }
+                if (!MonochromeMatchLog.hasMatch(item.mediaId)) {
+                    LosslessCatalog.logRejections(title,artist,seconds,collected.values.toList())
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { android.util.Log.w("VesperMonochrome","catalog_lookup_failed " + e.javaClass.simpleName) }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         audioPrefs=audioPreferences(applicationContext)
@@ -211,7 +267,7 @@ class PlaybackService : MediaSessionService() {
                 object : DefaultLoadErrorHandlingPolicy() {
                     override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
                         val causes = generateSequence<Throwable>(loadErrorInfo.exception) { it.cause }.toList()
-                        if (causes.any { it is RemoteAudioUnavailable }) return C.TIME_UNSET
+                        if (causes.any { it is RemoteAudioUnavailable || it is AuthorizedFlacFailure }) return C.TIME_UNSET
                         val responseCode = causes.filterIsInstance<MediaHttpFailure>().firstOrNull()?.status
                             ?: causes.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
                         // Rebuild the source rather than retry a stale HLS manifest or SABR store.
@@ -273,6 +329,7 @@ class PlaybackService : MediaSessionService() {
             private var recordedItem: androidx.media3.common.MediaItem? = null
             private var recordedIndex = -1
             override fun onEvents(player: androidx.media3.common.Player, events: androidx.media3.common.Player.Events) {
+                logCatalogPlayback(player)
                 if(player.isPlaying)eqMonitor.refresh()
                 insights.sample(player,events.contains(androidx.media3.common.Player.EVENT_MEDIA_ITEM_TRANSITION))
                 if(player.currentMediaItem!=recordedItem || player.currentMediaItemIndex!=recordedIndex) {
@@ -321,6 +378,23 @@ class PlaybackService : MediaSessionService() {
                 debugPlayback("is_playing_" + isPlaying)
             }
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                val active = player.currentMediaItem
+                if (active != null && sources.fallbackFromFlac(active.mediaId)) {
+                    val index=player.currentMediaItemIndex
+                    val position=player.currentPosition
+                    val shouldPlay=player.playWhenReady
+                    debugPlayback("authorized_flac_fallback playback_error_" + error.errorCode)
+                    android.os.Handler(player.applicationLooper).post {
+                        if(player.currentMediaItem != active || player.currentMediaItemIndex != index || player.playerError !== error) return@post
+                        player.stop()
+                        // Replace the failed source, retaining its stable ID, queue and position.
+                        player.replaceMediaItem(index,active.buildUpon().setTag("vesper-flac-fallback").build())
+                        player.seekTo(index,position)
+                        player.prepare()
+                        player.playWhenReady=shouldPlay
+                    }
+                    return
+                }
                 debugPlayback("player_error_" + error.errorCode)
                 ErrorReporter.report("playback", "player_error", error, error.errorCode)
                 val item = player.currentMediaItem ?: return
@@ -368,6 +442,8 @@ class PlaybackService : MediaSessionService() {
         audioListener=null
         deviceEqObserver?.let{deviceEqMonitor?.unobserve(it)}
         deviceEqObserver=null;deviceEqMonitor=null
+        catalogLogScope.cancel()
+        MonochromeMatchLog.onPlayback(null,-1,false)
         debugHapticJob?.cancel()
         debugHaptics?.close()
         debugHaptics=null

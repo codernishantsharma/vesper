@@ -11,6 +11,9 @@ android {
         targetSdk = 35
         versionCode = 3
         versionName = "0.1.2"
+        // Enable only when the first-party backend has an authorized FLAC catalogue.
+        buildConfigField("boolean", "AUTHORIZED_FLAC_ENABLED",
+            (providers.gradleProperty("vesperAuthorizedFlac").orNull == "true").toString())
     }
     buildFeatures { compose = true; buildConfig = true }
     compileOptions {
@@ -32,8 +35,12 @@ dependencies {
     implementation(libs.ktor.client.okhttp)
     implementation(libs.ktor.client.content.negotiation)
     implementation(libs.ktor.serialization.json)
+    // Session challenge bridge (WebMessageListener + document-start scripts).
+    implementation(libs.androidx.webkit)
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
     implementation("androidx.activity:activity-compose:1.10.0")
+    // WebView message listener + document-start script, needed by the Monochrome challenge host.
+    implementation("androidx.webkit:webkit:1.18.0")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.foundation:foundation")
