@@ -3,6 +3,8 @@ package `in`.nishantapps.vesper.playback
 import `in`.nishantapps.vesper.BuildConfig
 import `in`.nishantapps.vesper.data.lossless.MonochromeMatchLog
 import `in`.nishantapps.vesper.data.downloads.healthyOfflineFile
+import `in`.nishantapps.vesper.data.monochrome.MonochromeSession
+import `in`.nishantapps.vesper.data.monochrome.MonochromeSessions
 import `in`.nishantapps.vesper.playback.audio.resolvedQuality
 import com.metrolist.innertubex.extraction.AudioQuality
 
@@ -54,6 +56,7 @@ internal class RemoteMediaSourceFactory(
     private val http: DataSource.Factory
 ) : MediaSource.Factory {
     private val cache = DirectAudioCache(provider, SystemClock::elapsedRealtime)
+    private val monochromeSession = MonochromeSessions.of(context)
     private var errorPolicy: LoadErrorHandlingPolicy = DefaultLoadErrorHandlingPolicy()
     private var drmProvider: DrmSessionManagerProvider? = null
 
@@ -81,7 +84,7 @@ internal class RemoteMediaSourceFactory(
         // Keep the original MediaItem identity and account scope in the playlist.
         // The composite source resolves the local file at preparation time, including restored queues.
         return RemoteMediaSource(item, context, provider, cache, http, errorPolicy, drmProvider,local,
-            { mayTryFlac(item.mediaId) }, { markFlac(item.mediaId) })
+            monochromeSession, { mayTryFlac(item.mediaId) }, { markFlac(item.mediaId) })
     }
 }
 
@@ -95,6 +98,7 @@ private class RemoteMediaSource(
     private val policy: LoadErrorHandlingPolicy,
     private val drmProvider: DrmSessionManagerProvider?,
     private val localFactory:DefaultMediaSourceFactory,
+    private val monochromeSession: MonochromeSession,
     private val mayTryFlac: () -> Boolean,
     private val markFlac: () -> Unit
 ) : CompositeMediaSource<Int>() {
@@ -128,27 +132,32 @@ private class RemoteMediaSource(
         worker.launch {
             // Prefer only an existing confident catalogue match, and only with an authorized first-party session.
             val catalogId = if(BuildConfig.AUTHORIZED_FLAC_ENABLED && mayTryFlac() &&
-                item.mediaMetadata.extras?.getString("vesper.scope")==playbackScope(context) &&
-                AuthorizedFlacTransport.hasSession()) MonochromeMatchLog.catalogIdFor(item.mediaId) else null
+                item.mediaMetadata.extras?.getString("vesper.scope")==playbackScope(context))
+                MonochromeMatchLog.catalogIdFor(item.mediaId) else null
             if (catalogId == null) {
                 val reason = when {
                     !BuildConfig.AUTHORIZED_FLAC_ENABLED -> "disabled"
                     !mayTryFlac() -> "previous_failure"
-                    !AuthorizedFlacTransport.hasSession() -> "session_unavailable"
+                    item.mediaMetadata.extras?.getString("vesper.scope")!=playbackScope(context) -> "account_changed"
                     else -> "no_eligible_match"
                 }
                 debugPlayback("authorized_flac_skipped " + reason)
             }
             if(catalogId != null) {
                 try {
-                    runInterruptible { AuthorizedFlacTransport.probe(catalogId) }
+                    monochromeSession.ensure()
+                    if (!AuthorizedFlacTransport.hasSession(monochromeSession))
+                        throw AuthorizedFlacFailure("session_unavailable")
+                    runInterruptible { AuthorizedFlacTransport.probe(catalogId,monochromeSession) }
                     handler.post {
                         if(token != generation) return@post
                         if(item.mediaMetadata.extras?.getString("vesper.scope") != playbackScope(context)) {
                             failure=RemoteAudioUnavailable("The music account changed. Select the song again.")
                             return@post
                         }
-                        val factory=ProgressiveMediaSource.Factory(DataSource.Factory { AuthorizedFlacDataSource(catalogId) })
+                        val factory=ProgressiveMediaSource.Factory(DataSource.Factory {
+                            AuthorizedFlacDataSource(catalogId,monochromeSession)
+                        })
                             .setLoadErrorHandlingPolicy(policy)
                         drmProvider?.let { factory.setDrmSessionManagerProvider(it) }
                         val source=factory.createMediaSource(item.buildUpon().setMimeType(MimeTypes.AUDIO_FLAC).build())

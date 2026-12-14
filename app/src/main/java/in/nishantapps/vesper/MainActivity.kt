@@ -122,7 +122,6 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         room.setUiVisible(true)
-        `in`.nishantapps.vesper.data.session.VesperSession.warm()
         // Renews a stored Monochrome playback session before it expires; a no-op when no
         // session exists, so it never prompts anyone who is not using that gate.
         `in`.nishantapps.vesper.data.monochrome.MonochromeSessions.of(this).renewIfStale()

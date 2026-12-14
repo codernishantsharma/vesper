@@ -3,7 +3,6 @@ package `in`.nishantapps.vesper.data.lossless
 import `in`.nishantapps.vesper.BuildConfig
 import `in`.nishantapps.vesper.core.model.Record
 import `in`.nishantapps.vesper.data.catalog.YouTubeKind
-import `in`.nishantapps.vesper.data.session.VesperSession
 import android.util.Log
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
@@ -13,6 +12,8 @@ import io.ktor.client.request.header
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.isSuccess
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -216,18 +217,6 @@ internal object LosslessCatalog {
 
     internal fun describe(value: String): String = value.replace(Regex("""[\p{Cntrl}]""")," ").take(140)
 
-    internal fun logRejections(title: String, artist: String, seconds: Int, candidates: List<Candidate>) {
-        if (!BuildConfig.DEBUG) return
-        val tracks = candidates.filter { it.kind == YouTubeKind.SONG }
-        val eligible = tracks.count { rejectionReason(title,artist,seconds,it) == null }
-        Log.d("VesperMonochrome","catalog_no_confident_match candidates=" + tracks.size + " eligible=" + eligible +
-            " reason=" + if (eligible > 0) "ambiguous_recording" else "metadata_mismatch")
-        tracks.take(10).forEach { c ->
-            Log.d("VesperMonochrome","candidate title=" + describe(c.title) + " artist=" + describe(c.artists.joinToString(", ")) +
-                " duration=" + c.seconds + " reason=" + (rejectionReason(title,artist,seconds,c) ?: "eligible"))
-        }
-    }
-
     /** Debug-only summary: never returns the raw credential or any of its characters. */
     internal fun sessionDiagnostics(token: String, expiry: Long, now: Long): String {
         val present = token.isNotEmpty()
@@ -247,7 +236,19 @@ internal object LosslessCatalog {
             "expires_epoch_s=$expiry remaining_s=$remaining sha256_prefix=$fingerprint"
     }
 
-    /** Redacted template only; a Vesper-issued token is not a Monochrome credential. */
+    internal fun logRejections(title: String, artist: String, seconds: Int, candidates: List<Candidate>) {
+        if (!BuildConfig.DEBUG) return
+        val tracks = candidates.filter { it.kind == YouTubeKind.SONG }
+        val eligible = tracks.count { rejectionReason(title,artist,seconds,it) == null }
+        Log.d("VesperMonochrome","catalog_no_confident_match candidates=" + tracks.size + " eligible=" + eligible +
+            " reason=" + if (eligible > 0) "ambiguous_recording" else "metadata_mismatch")
+        tracks.take(10).forEach { c ->
+            Log.d("VesperMonochrome","candidate title=" + describe(c.title) + " artist=" + describe(c.artists.joinToString(", ")) +
+                " duration=" + c.seconds + " reason=" + (rejectionReason(title,artist,seconds,c) ?: "eligible"))
+        }
+    }
+
+    /** Redacted template only; the session value is never included. */
     internal fun diagnosticListenUrl(id: String): String? =
         streamEndpoint(id)?.plus("&s=<redacted>")
 
@@ -259,12 +260,16 @@ internal object LosslessCatalog {
 /** Process-local metadata map used by the playback service, including late search matches. */
 internal object MonochromeMatchLog {
     private val matches = LinkedHashMap<String,String>(16,.75f,true)
+    private val _newMatches = MutableSharedFlow<String>(extraBufferCapacity=64)
+    val newMatches = _newMatches.asSharedFlow()
     private var current: Pair<String,Int>? = null
     private var playing = false
     private var logged: Pair<String,Int>? = null
     @Synchronized fun remember(tags: Map<String,LosslessTag>) {
         for ((id,tag) in tags) if (tag.kind == YouTubeKind.SONG) {
+            val previous = matches[id]
             matches[id] = tag.catalogId
+            if (previous != tag.catalogId) _newMatches.tryEmit(id)
         }
         while(matches.size > 512) matches.remove(matches.keys.first())
         maybeLog()
@@ -287,9 +292,7 @@ internal object MonochromeMatchLog {
         if (logged == item) return
         val id = matches[item.first] ?: return
         val endpoint = LosslessCatalog.diagnosticListenUrl(id) ?: return
-        val diagnostic = LosslessCatalog.sessionDiagnostics(
-            VesperSession.current,VesperSession.expiry,System.currentTimeMillis() / 1000L)
-        Log.d("VesperMonochrome", "matched_endpoint=$endpoint $diagnostic (issuer differs; not requested; quality unverified)")
+        Log.d("VesperMonochrome", "matched_endpoint=$endpoint credential=redacted")
         logged = item
     }
 }

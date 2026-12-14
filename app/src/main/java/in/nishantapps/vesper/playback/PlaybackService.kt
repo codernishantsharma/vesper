@@ -11,6 +11,7 @@ import `in`.nishantapps.vesper.playback.history.*
 import `in`.nishantapps.vesper.playback.audio.*
 import `in`.nishantapps.vesper.playback.insights.PlaybackInsights
 import `in`.nishantapps.vesper.widget.WidgetUpdates
+import kotlinx.coroutines.flow.collect
 
 import android.app.PendingIntent
 import android.content.Context
@@ -149,6 +150,7 @@ class PlaybackService : MediaSessionService() {
     private val catalogLogScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main.immediate)
     private var catalogLogJob: kotlinx.coroutines.Job? = null
     private var catalogLogItem: Pair<String,Int>? = null
+    private var lastMatchedRefresh: Pair<String,String>? = null
     private var debugHapticJob: kotlinx.coroutines.Job? = null
     private var audioProvider: DirectAudioProvider? = null
     private lateinit var lastPlayback: LastPlaybackStore
@@ -226,11 +228,33 @@ class PlaybackService : MediaSessionService() {
                         return@launch
                     }
                 }
+
                 if (!MonochromeMatchLog.hasMatch(item.mediaId)) {
                     LosslessCatalog.logRejections(title,artist,seconds,collected.values.toList())
                 }
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) { android.util.Log.w("VesperMonochrome","catalog_lookup_failed " + e.javaClass.simpleName) }
+        }
+    }
+
+    private fun refreshMatchedCurrentTrack(trackId: String) {
+        val player = session?.player ?: return
+        val active = player.currentMediaItem ?: return
+        if (active.mediaId != trackId || !trackId.startsWith("yt-track-") ||
+            active.mediaMetadata.extras?.getString("vesper.scope") != playbackScope(applicationContext)) return
+        val key = trackId to active.uid
+        if (lastMatchedRefresh == key) return
+        lastMatchedRefresh = key
+        val index = player.currentMediaItemIndex
+        val position = player.currentPosition
+        val shouldPlay = player.playWhenReady
+        android.os.Handler(player.applicationLooper).post {
+            if (player.currentMediaItem != active || player.currentMediaItemIndex != index) return@post
+            player.stop()
+            player.replaceMediaItem(index,active.buildUpon().setTag("vesper-match-refresh").build())
+            player.seekTo(index,position)
+            player.prepare()
+            player.playWhenReady=shouldPlay
         }
     }
 
@@ -422,6 +446,9 @@ class PlaybackService : MediaSessionService() {
         val activity = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         session = MediaSession.Builder(this, player).setSessionActivity(activity).build()
+        catalogLogScope.launch {
+            MonochromeMatchLog.newMatches.collect(::refreshMatchedCurrentTrack)
+        }
         if (BuildConfig.DEBUG) {
             debugHaptics = DebugHapticPlayback(this, player)
             debugHapticJob = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main.immediate).launch {
